@@ -9,7 +9,6 @@ local LocalPlayer = Players.LocalPlayer
 -- Persistence & Guard Config
 -- =========================
 local CONFIG_FILE = "slapple_hopper_config.json"
-local GUARD_KEY = "__SLAPPLE_HOPPER_LOADED__"
 local DEFAULT_CONFIG = {
 	autoQueue = true,
 	loaderUrl = "https://raw.githubusercontent.com/THErobloxian-coder/eheheh/refs/heads/main/slapple_hopper.lua",
@@ -18,6 +17,7 @@ local DEFAULT_CONFIG = {
 
 local function getQueueOnTeleport()
 	return queue_on_teleport
+		or queueonteleport
 		or (syn and syn.queue_on_teleport)
 		or (fluxus and fluxus.queue_on_teleport)
 		or (krnl and krnl.queue_on_teleport)
@@ -36,7 +36,7 @@ local function loadConfig()
 		end)
 		if ok and type(decoded) == "table" then
 			if type(decoded.autoQueue) == "boolean" then cfg.autoQueue = decoded.autoQueue end
-			if type(decoded.loaderUrl) == "string" then cfg.loaderUrl = decoded.loaderUrl end
+			if type(decoded.loaderUrl) == "string" and decoded.loaderUrl ~= "" then cfg.loaderUrl = decoded.loaderUrl end
 			if type(decoded.localScriptFile) == "string" then cfg.localScriptFile = decoded.localScriptFile end
 		end
 	end
@@ -57,13 +57,15 @@ local queueQueued = false
 
 local function buildRequeuePayload()
 	if config.loaderUrl ~= "" then
-		return string.format("loadstring(game:HttpGet(%q, true))()", config.loaderUrl)
+		local cacheBust = tostring(os.clock()):gsub("%.", "")
+		return string.format(
+			'loadstring(game:HttpGet("%s?v=%s", true))()',
+			config.loaderUrl,
+			cacheBust
+		)
 	end
 
-	if config.localScriptFile ~= "" and isfile and readfile then
-		if config.localScriptFile == "slapple_loader.lua" and not isfile("slapple_loader.lua") then
-			return 'loadstring(readfile("slapple_hopper.lua"))()'
-		end
+	if config.localScriptFile ~= "" and isfile and readfile and isfile(config.localScriptFile) then
 		local ok, src = pcall(readfile, config.localScriptFile)
 		if ok and type(src) == "string" and src ~= "" then
 			return src
@@ -73,15 +75,14 @@ local function buildRequeuePayload()
 	return nil
 end
 
-local function queueNextServerRun()
-	if queueQueued or not config.autoQueue then
-		return
-	end
+local function queueNextServerRun(force)
+	if not config.autoQueue then return end
+	if queueQueued and not force then return end
 
 	local qtp = getQueueOnTeleport()
 	local payload = buildRequeuePayload()
 	if not qtp or not payload then
-		warn("Teleport re-queue skipped: missing queue_on_teleport or loader payload.")
+		warn("[SlappleHopper] Teleport re-queue skipped: missing queue_on_teleport or loader payload.")
 		return
 	end
 
@@ -89,43 +90,38 @@ local function queueNextServerRun()
 	if ok then
 		queueQueued = true
 	else
-		warn("Failed to queue teleport script:", err)
+		warn("[SlappleHopper] Failed to queue teleport script:", err)
 	end
-end
-
--- Duplicate-run guard
-if getgenv then
-	local env = getgenv()
-	if env[GUARD_KEY] then
-		return
-	end
-	env[GUARD_KEY] = true
 end
 
 if not game:IsLoaded() then
 	game.Loaded:Wait()
 end
 
+-- Same-server duplicate guard (does not block new JobIds after hopping)
 if getgenv then
-	getgenv().SetSlappleAutoQueue = function(enabled)
+	local env = getgenv()
+	if env.__SLAPPLE_JOB_ID__ == game.JobId and (os.clock() - (env.__SLAPPLE_LAST_RUN__ or 0)) < 3 then
+		return
+	end
+	env.__SLAPPLE_JOB_ID__ = game.JobId
+	env.__SLAPPLE_LAST_RUN__ = os.clock()
+
+	env.SetSlappleAutoQueue = function(enabled)
 		config.autoQueue = not not enabled
 		saveConfig(config)
 		if config.autoQueue then
 			queueQueued = false
-			queueNextServerRun()
+			queueNextServerRun(true)
 		end
-	end
-
-	getgenv().SetSlappleScriptFile = function(fileName)
-		config.localScriptFile = tostring(fileName or "")
-		saveConfig(config)
-		queueQueued = false
 	end
 end
 
 LocalPlayer.OnTeleport:Connect(function(state)
 	if state == Enum.TeleportState.Started then
-		queueNextServerRun()
+		queueNextServerRun(false)
+	elseif state == Enum.TeleportState.Failed then
+		queueQueued = false
 	end
 end)
 
@@ -312,7 +308,8 @@ local function findNewServerId()
 end
 
 local function serverHop()
-	queueNextServerRun()
+	queueNextServerRun(true)
+	task.wait(0.15)
 
 	local targetJobId = findNewServerId()
 	if targetJobId then
