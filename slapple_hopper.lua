@@ -3,7 +3,15 @@ local VIM = game:GetService("VirtualInputManager")
 local TeleportService = game:GetService("TeleportService")
 local HttpService = game:GetService("HttpService")
 
+if not game:IsLoaded() then
+	game.Loaded:Wait()
+end
+
 local LocalPlayer = Players.LocalPlayer
+if not LocalPlayer then
+	Players:GetPropertyChangedSignal("LocalPlayer"):Wait()
+	LocalPlayer = Players.LocalPlayer
+end
 
 -- =========================
 -- Persistence & Guard Config
@@ -94,10 +102,6 @@ local function queueNextServerRun(force)
 	end
 end
 
-if not game:IsLoaded() then
-	game.Loaded:Wait()
-end
-
 -- Same-server duplicate guard (does not block new JobIds after hopping)
 if getgenv then
 	local env = getgenv()
@@ -117,13 +121,15 @@ if getgenv then
 	end
 end
 
-LocalPlayer.OnTeleport:Connect(function(state)
-	if state == Enum.TeleportState.Started then
-		queueNextServerRun(false)
-	elseif state == Enum.TeleportState.Failed then
-		queueQueued = false
-	end
-end)
+if LocalPlayer and LocalPlayer.OnTeleport then
+	LocalPlayer.OnTeleport:Connect(function(state)
+		if state == Enum.TeleportState.Started then
+			queueNextServerRun(false)
+		elseif state == Enum.TeleportState.Failed then
+			queueQueued = false
+		end
+	end)
+end
 
 -- =========================
 -- Main Logic
