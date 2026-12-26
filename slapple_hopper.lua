@@ -1,0 +1,335 @@
+local Players = game:GetService("Players")
+local VIM = game:GetService("VirtualInputManager")
+local TeleportService = game:GetService("TeleportService")
+local HttpService = game:GetService("HttpService")
+
+local LocalPlayer = Players.LocalPlayer
+
+-- =========================
+-- Persistence & Guard Config
+-- =========================
+local CONFIG_FILE = "slapple_hopper_config.json"
+local GUARD_KEY = "__SLAPPLE_HOPPER_LOADED__"
+local DEFAULT_CONFIG = {
+	autoQueue = true,
+	loaderUrl = "",
+	localScriptFile = "slapple_loader.lua",
+}
+
+local function getQueueOnTeleport()
+	return queue_on_teleport
+		or (syn and syn.queue_on_teleport)
+		or (fluxus and fluxus.queue_on_teleport)
+		or (krnl and krnl.queue_on_teleport)
+end
+
+local function loadConfig()
+	local cfg = {
+		autoQueue = DEFAULT_CONFIG.autoQueue,
+		loaderUrl = DEFAULT_CONFIG.loaderUrl,
+		localScriptFile = DEFAULT_CONFIG.localScriptFile,
+	}
+
+	if isfile and readfile and isfile(CONFIG_FILE) then
+		local ok, decoded = pcall(function()
+			return HttpService:JSONDecode(readfile(CONFIG_FILE))
+		end)
+		if ok and type(decoded) == "table" then
+			if type(decoded.autoQueue) == "boolean" then cfg.autoQueue = decoded.autoQueue end
+			if type(decoded.loaderUrl) == "string" then cfg.loaderUrl = decoded.loaderUrl end
+			if type(decoded.localScriptFile) == "string" then cfg.localScriptFile = decoded.localScriptFile end
+		end
+	end
+
+	return cfg
+end
+
+local function saveConfig(cfg)
+	if writefile then
+		pcall(function()
+			writefile(CONFIG_FILE, HttpService:JSONEncode(cfg))
+		end)
+	end
+end
+
+local config = loadConfig()
+local queueQueued = false
+
+local function buildRequeuePayload()
+	if config.loaderUrl ~= "" then
+		return string.format("loadstring(game:HttpGet(%q, true))()", config.loaderUrl)
+	end
+
+	if config.localScriptFile ~= "" and isfile and readfile then
+		if config.localScriptFile == "slapple_loader.lua" and not isfile("slapple_loader.lua") then
+			return 'loadstring(readfile("slapple_hopper.lua"))()'
+		end
+		local ok, src = pcall(readfile, config.localScriptFile)
+		if ok and type(src) == "string" and src ~= "" then
+			return src
+		end
+	end
+
+	return nil
+end
+
+local function queueNextServerRun()
+	if queueQueued or not config.autoQueue then
+		return
+	end
+
+	local qtp = getQueueOnTeleport()
+	local payload = buildRequeuePayload()
+	if not qtp or not payload then
+		warn("Teleport re-queue skipped: missing queue_on_teleport or loader payload.")
+		return
+	end
+
+	local ok, err = pcall(qtp, payload)
+	if ok then
+		queueQueued = true
+	else
+		warn("Failed to queue teleport script:", err)
+	end
+end
+
+-- Duplicate-run guard
+if getgenv then
+	local env = getgenv()
+	if env[GUARD_KEY] then
+		return
+	end
+	env[GUARD_KEY] = true
+end
+
+if not game:IsLoaded() then
+	game.Loaded:Wait()
+end
+
+if getgenv then
+	getgenv().SetSlappleAutoQueue = function(enabled)
+		config.autoQueue = not not enabled
+		saveConfig(config)
+		if config.autoQueue then
+			queueQueued = false
+			queueNextServerRun()
+		end
+	end
+
+	getgenv().SetSlappleScriptFile = function(fileName)
+		config.localScriptFile = tostring(fileName or "")
+		saveConfig(config)
+		queueQueued = false
+	end
+end
+
+LocalPlayer.OnTeleport:Connect(function(state)
+	if state == Enum.TeleportState.Started then
+		queueNextServerRun()
+	end
+end)
+
+-- =========================
+-- Main Logic
+-- =========================
+local function pressE()
+	VIM:SendKeyEvent(true, Enum.KeyCode.E, false, game)
+	task.wait(0.1)
+	VIM:SendKeyEvent(false, Enum.KeyCode.E, false, game)
+end
+
+local function getTeleportBaseParts()
+	local lobby = workspace:FindFirstChild("Lobby")
+	if not lobby then return {} end
+
+	local targets = {
+		teleportbasepart1 = true,
+		teleportbasepart2 = true,
+		Teleport1 = true,
+		Teleport2 = true,
+	}
+
+	local found = {}
+	for _, obj in ipairs(lobby:GetDescendants()) do
+		if obj:IsA("BasePart") and targets[obj.Name] then
+			table.insert(found, obj)
+		end
+	end
+	return found
+end
+
+local function walkAndConfirmPortalTouch()
+	local portals = getTeleportBaseParts()
+	if #portals == 0 then
+		warn("No teleportbasepart1 / teleportbasepart2 found in Lobby.")
+		return false
+	end
+
+	local touchedPart = nil
+	local touchConns = {}
+
+	for _, portal in ipairs(portals) do
+		table.insert(touchConns, portal.Touched:Connect(function(hit)
+			local char = LocalPlayer.Character
+			if char and hit and hit:IsDescendantOf(char) then
+				touchedPart = portal
+			end
+		end))
+	end
+
+	local function cleanup()
+		for _, conn in ipairs(touchConns) do
+			conn:Disconnect()
+		end
+		table.clear(touchConns)
+	end
+
+	local deadline = os.clock() + 30
+	local index = 1
+
+	while not touchedPart and os.clock() < deadline do
+		local char = LocalPlayer.Character or LocalPlayer.CharacterAdded:Wait()
+		local humanoid = char:WaitForChild("Humanoid")
+		local root = char:WaitForChild("HumanoidRootPart")
+
+		local portal = portals[index]
+		index = (index % #portals) + 1
+
+		if portal and portal.Parent then
+			humanoid:MoveTo(portal.Position)
+
+			local reached = false
+			local moveConn = humanoid.MoveToFinished:Connect(function()
+				reached = true
+			end)
+
+			local legDeadline = os.clock() + 6
+			while not touchedPart and not reached and os.clock() < legDeadline do
+				if (root.Position - portal.Position).Magnitude <= 4 then
+					reached = true
+					break
+				end
+				humanoid:MoveTo(portal.Position)
+				task.wait(0.1)
+			end
+
+			moveConn:Disconnect()
+			humanoid:Move(Vector3.zero)
+
+			if not touchedPart and firetouchinterest then
+				pcall(function()
+					firetouchinterest(root, portal, 0)
+					task.wait(0.05)
+					firetouchinterest(root, portal, 1)
+				end)
+			end
+
+			if not touchedPart then
+				pressE()
+			end
+
+			task.wait(0.35)
+		end
+	end
+
+	cleanup()
+	return touchedPart ~= nil
+end
+
+local function collectSlapples()
+	local arena = workspace:FindFirstChild("Arena")
+	local island5 = arena and arena:FindFirstChild("island5")
+	local slapples = island5 and island5:FindFirstChild("Slapples")
+	if not slapples then return {} end
+
+	local targets = {}
+	for _, obj in ipairs(slapples:GetDescendants()) do
+		if obj:IsA("BasePart") then
+			table.insert(targets, obj)
+		elseif obj:IsA("Model") then
+			local pivotPart = obj.PrimaryPart or obj:FindFirstChildWhichIsA("BasePart")
+			if pivotPart then
+				table.insert(targets, pivotPart)
+			end
+		end
+	end
+	return targets
+end
+
+local function tpThroughSlapples()
+	local targets = collectSlapples()
+	for _, part in ipairs(targets) do
+		local char = LocalPlayer.Character or LocalPlayer.CharacterAdded:Wait()
+		local hrp = char:WaitForChild("HumanoidRootPart")
+		if part and part.Parent then
+			hrp.AssemblyLinearVelocity = Vector3.zero
+			hrp.CFrame = part.CFrame * CFrame.new(0, 3, 0)
+
+			if firetouchinterest then
+				pcall(function()
+					firetouchinterest(hrp, part, 0)
+					task.wait(0.05)
+					firetouchinterest(hrp, part, 1)
+				end)
+			end
+			task.wait(0.2)
+		end
+	end
+end
+
+local function findNewServerId()
+	local cursor
+	local req = http_request or request or (syn and syn.request)
+	if not req then return nil end
+
+	for _ = 1, 5 do
+		local url = string.format(
+			"https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=100%s",
+			game.PlaceId,
+			cursor and ("&cursor=" .. cursor) or ""
+		)
+
+		local ok, res = pcall(function()
+			return req({ Url = url, Method = "GET" })
+		end)
+
+		if ok and res and res.Body then
+			local decoded = HttpService:JSONDecode(res.Body)
+			if decoded and decoded.data then
+				for _, server in ipairs(decoded.data) do
+					if server.id ~= game.JobId and server.playing < server.maxPlayers then
+						return server.id
+					end
+				end
+				cursor = decoded.nextPageCursor
+				if not cursor then break end
+			end
+		end
+		task.wait(1)
+	end
+
+	return nil
+end
+
+local function serverHop()
+	queueNextServerRun()
+
+	local targetJobId = findNewServerId()
+	if targetJobId then
+		TeleportService:TeleportToPlaceInstance(game.PlaceId, targetJobId, LocalPlayer)
+	else
+		TeleportService:Teleport(game.PlaceId, LocalPlayer)
+	end
+end
+
+task.spawn(function()
+	local touched = walkAndConfirmPortalTouch()
+	if not touched then
+		return
+	end
+
+	task.wait(2)
+	tpThroughSlapples()
+	task.wait(0.5)
+	serverHop()
+end)
