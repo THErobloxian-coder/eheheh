@@ -12,8 +12,8 @@ local CONFIG_FILE = "slapple_hopper_config.json"
 local GUARD_KEY = "__SLAPPLE_HOPPER_LOADED__"
 local DEFAULT_CONFIG = {
 	autoQueue = true,
-	loaderUrl = "",
-	localScriptFile = "slapple_loader.lua",
+	loaderUrl = "https://raw.githubusercontent.com/THErobloxian-coder/eheheh/refs/heads/main/slapple_hopper.lua",
+	localScriptFile = "",
 }
 
 local function getQueueOnTeleport()
