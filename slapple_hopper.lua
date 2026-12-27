@@ -62,6 +62,8 @@ end
 
 local config = loadConfig()
 local queueQueued = false
+local teleportFailedFlag = false
+local hoppingInProgress = false
 
 local function buildRequeuePayload()
 	if config.loaderUrl ~= "" then
@@ -127,6 +129,7 @@ if LocalPlayer and LocalPlayer.OnTeleport then
 			queueNextServerRun(false)
 		elseif state == Enum.TeleportState.Failed then
 			queueQueued = false
+			teleportFailedFlag = true
 		end
 	end)
 end
@@ -230,7 +233,7 @@ local function walkAndConfirmPortalTouch()
 				pressE()
 			end
 
-			task.wait(0.1)
+			task.wait(0.35)
 		end
 	end
 
@@ -314,14 +317,55 @@ local function findNewServerId()
 end
 
 local function serverHop()
-	queueNextServerRun(true)
-	task.wait(0.15)
+	if hoppingInProgress then return end
+	hoppingInProgress = true
 
-	local targetJobId = findNewServerId()
-	if targetJobId then
-		TeleportService:TeleportToPlaceInstance(game.PlaceId, targetJobId, LocalPlayer)
-	else
-		TeleportService:Teleport(game.PlaceId, LocalPlayer)
+	local startJobId = game.JobId
+	local attempt = 0
+
+	while true do
+		attempt += 1
+		teleportFailedFlag = false
+		queueQueued = false
+		queueNextServerRun(true)
+		task.wait(0.15)
+
+		local targetJobId = findNewServerId()
+		local ok, err = pcall(function()
+			if targetJobId then
+				TeleportService:TeleportToPlaceInstance(game.PlaceId, targetJobId, LocalPlayer)
+			else
+				TeleportService:Teleport(game.PlaceId, LocalPlayer)
+			end
+		end)
+
+		if not ok then
+			warn(string.format("[SlappleHopper] Teleport attempt #%d threw: %s. Retrying in 10s...", attempt, tostring(err)))
+		end
+
+		-- Wait up to 10s to see if TeleportState.Failed fires or if the server changes
+		local waitDeadline = os.clock() + 10
+		while os.clock() < waitDeadline do
+			if game.JobId ~= startJobId then
+				return
+			end
+			if teleportFailedFlag then
+				break
+			end
+			task.wait(0.25)
+		end
+
+		if game.JobId ~= startJobId then
+			return
+		end
+
+		local remaining = waitDeadline - os.clock()
+		if remaining > 0 then
+			warn(string.format("[SlappleHopper] Teleport failed on attempt #%d. Retrying in %.1fs...", attempt, remaining))
+			task.wait(remaining)
+		else
+			warn(string.format("[SlappleHopper] Still in same server after attempt #%d. Retrying...", attempt))
+		end
 	end
 end
 
@@ -331,7 +375,7 @@ task.spawn(function()
 		return
 	end
 
-	task.wait(0.75)
+	task.wait(0.5)
 	tpThroughSlapples()
 	task.wait(0.5)
 	serverHop()
