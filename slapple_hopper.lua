@@ -331,7 +331,7 @@ task.spawn(function()
 		return
 	end
 
-	task.wait(2)
+	task.wait(0.75)
 	tpThroughSlapples()
 	task.wait(0.5)
 	serverHop()
