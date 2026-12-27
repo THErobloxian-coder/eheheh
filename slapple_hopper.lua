@@ -64,6 +64,7 @@ local config = loadConfig()
 local queueQueued = false
 local teleportFailedFlag = false
 local hoppingInProgress = false
+local failedServerIds = {}
 
 local function buildRequeuePayload()
 	if config.loaderUrl ~= "" then
@@ -133,6 +134,14 @@ if LocalPlayer and LocalPlayer.OnTeleport then
 		end
 	end)
 end
+
+TeleportService.TeleportInitFailed:Connect(function(player, teleportResult, errorMessage)
+	if player == LocalPlayer then
+		queueQueued = false
+		teleportFailedFlag = true
+		warn(string.format("[SlappleHopper] TeleportInitFailed (%s): %s", tostring(teleportResult), tostring(errorMessage)))
+	end
+end)
 
 -- =========================
 -- Main Logic
@@ -287,7 +296,7 @@ local function findNewServerId()
 	local req = http_request or request or (syn and syn.request)
 	if not req then return nil end
 
-	for _ = 1, 5 do
+	for _ = 1, 3 do
 		local url = string.format(
 			"https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=100%s",
 			game.PlaceId,
@@ -302,7 +311,9 @@ local function findNewServerId()
 			local decoded = HttpService:JSONDecode(res.Body)
 			if decoded and decoded.data then
 				for _, server in ipairs(decoded.data) do
-					if server.id ~= game.JobId and server.playing < server.maxPlayers then
+					if server.id ~= game.JobId
+						and not failedServerIds[server.id]
+						and server.playing < server.maxPlayers then
 						return server.id
 					end
 				end
@@ -310,7 +321,7 @@ local function findNewServerId()
 				if not cursor then break end
 			end
 		end
-		task.wait(1)
+		task.wait(0.5)
 	end
 
 	return nil
@@ -322,12 +333,13 @@ local function serverHop()
 
 	local startJobId = game.JobId
 	local attempt = 0
+	local lastTargetId = nil
 
 	while true do
 		attempt += 1
 
 		if attempt > 1 then
-			warn(string.format("[SlappleHopper] Waiting 10s before retry #%d...", attempt))
+			warn(string.format("[SlappleHopper] Retry #%d in 10s...", attempt))
 			task.wait(10)
 			if game.JobId ~= startJobId then
 				return
@@ -339,6 +351,8 @@ local function serverHop()
 		queueNextServerRun(true)
 
 		local targetJobId = findNewServerId()
+		lastTargetId = targetJobId
+
 		local ok, err = pcall(function()
 			if targetJobId then
 				TeleportService:TeleportToPlaceInstance(game.PlaceId, targetJobId, LocalPlayer)
@@ -348,11 +362,11 @@ local function serverHop()
 		end)
 
 		if not ok then
-			warn(string.format("[SlappleHopper] Teleport attempt #%d threw: %s", attempt, tostring(err)))
+			teleportFailedFlag = true
+			warn(string.format("[SlappleHopper] Attempt #%d threw: %s", attempt, tostring(err)))
 		end
 
-		-- Short check window so a fast failure doesn't stall before the 10s retry interval
-		local checkDeadline = os.clock() + 4
+		local checkDeadline = os.clock() + 3
 		while os.clock() < checkDeadline do
 			if game.JobId ~= startJobId then
 				return
@@ -360,11 +374,15 @@ local function serverHop()
 			if teleportFailedFlag then
 				break
 			end
-			task.wait(0.25)
+			task.wait(0.2)
 		end
 
 		if game.JobId ~= startJobId then
 			return
+		end
+
+		if lastTargetId then
+			failedServerIds[lastTargetId] = true
 		end
 	end
 end
