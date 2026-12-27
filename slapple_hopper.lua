@@ -1,5 +1,4 @@
 local Players = game:GetService("Players")
-local VIM = game:GetService("VirtualInputManager")
 local TeleportService = game:GetService("TeleportService")
 local HttpService = game:GetService("HttpService")
 
@@ -62,6 +61,8 @@ local queued = false
 local tpFailed = false
 local hopping = false
 local badServers = {}
+local serverPool = {}
+local fetchingPool = false
 
 local function makePayload()
 	if cfg.loaderUrl ~= "" then
@@ -69,7 +70,7 @@ local function makePayload()
 		return string.format('loadstring(game:HttpGet("%s?v=%s", true))()', cfg.loaderUrl, v)
 	end
 
-	if cfg.localScriptFile ~= "" and isfile and readfile and isfile(cfg.localScriptFile) then
+	if cfg.localScriptFile ~= "" and isfile and readfile and isfile(cfgPath) then
 		local ok, src = pcall(readfile, cfg.localScriptFile)
 		if ok and type(src) == "string" and src ~= "" then
 			return src
@@ -134,12 +135,6 @@ TeleportService.TeleportInitFailed:Connect(function(plr, res, msg)
 		warn(string.format("[SlappleHopper] TeleportInitFailed (%s): %s", tostring(res), tostring(msg)))
 	end
 end)
-
-local function tapE()
-	VIM:SendKeyEvent(true, Enum.KeyCode.E, false, game)
-	task.wait(0.1)
-	VIM:SendKeyEvent(false, Enum.KeyCode.E, false, game)
-end
 
 local function getPortals()
 	local lobby = workspace:FindFirstChild("Lobby")
@@ -227,10 +222,6 @@ local function waitPortalTouch()
 				end)
 			end
 
-			if not hitPart then
-				tapE()
-			end
-
 			task.wait(0.35)
 		end
 	end
@@ -271,46 +262,56 @@ local function grabSlapples()
 			if firetouchinterest then
 				pcall(function()
 					firetouchinterest(hrp, p, 0)
-					task.wait(0.05)
 					firetouchinterest(hrp, p, 1)
 				end)
 			end
-			task.wait(0.2)
+			task.wait(0.03)
 		end
 	end
 end
 
-local function findServer()
-	local cursor
+local function refillServerPool()
+	if fetchingPool then return end
+	fetchingPool = true
+
 	local req = http_request or request or (syn and syn.request)
-	if not req then return nil end
-
-	for _ = 1, 3 do
-		local url = string.format(
-			"https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=100%s",
-			game.PlaceId,
-			cursor and ("&cursor=" .. cursor) or ""
-		)
-
-		local ok, res = pcall(function()
-			return req({ Url = url, Method = "GET" })
-		end)
-
-		if ok and res and res.Body then
-			local decoded = HttpService:JSONDecode(res.Body)
-			if decoded and decoded.data then
-				for _, srv in ipairs(decoded.data) do
-					if srv.id ~= game.JobId and not badServers[srv.id] and srv.playing < srv.maxPlayers then
-						return srv.id
-					end
-				end
-				cursor = decoded.nextPageCursor
-				if not cursor then break end
-			end
-		end
-		task.wait(0.5)
+	if not req then
+		fetchingPool = false
+		return
 	end
 
+	local url = string.format(
+		"https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Desc&limit=100",
+		game.PlaceId
+	)
+
+	local ok, res = pcall(function()
+		return req({ Url = url, Method = "GET" })
+	end)
+
+	if ok and res and res.Body then
+		local decoded = HttpService:JSONDecode(res.Body)
+		if decoded and decoded.data then
+			table.clear(serverPool)
+			for _, srv in ipairs(decoded.data) do
+				if srv.id ~= game.JobId and not badServers[srv.id] and srv.playing < srv.maxPlayers then
+					table.insert(serverPool, srv.id)
+					if #serverPool >= 25 then break end
+				end
+			end
+		end
+	end
+
+	fetchingPool = false
+end
+
+local function popServerId()
+	while #serverPool > 0 do
+		local id = table.remove(serverPool, 1)
+		if id and id ~= game.JobId and not badServers[id] then
+			return id
+		end
+	end
 	return nil
 end
 
@@ -331,13 +332,18 @@ local function hop()
 			if game.JobId ~= startJob then
 				return
 			end
+			refillServerPool()
 		end
 
 		tpFailed = false
 		queued = false
 		queueHop(true)
 
-		local targetId = findServer()
+		local targetId = popServerId()
+		if not targetId and tries == 1 then
+			refillServerPool()
+			targetId = popServerId()
+		end
 		lastId = targetId
 
 		local ok, err = pcall(function()
@@ -361,7 +367,7 @@ local function hop()
 			if tpFailed then
 				break
 			end
-			task.wait(0.2)
+			task.wait(0.15)
 		end
 
 		if game.JobId ~= startJob then
@@ -379,7 +385,8 @@ task.spawn(function()
 		return
 	end
 
-	task.wait(0.5)
+	task.spawn(refillServerPool)
+	task.wait(0.1)
 	grabSlapples()
 	hop()
 end)
