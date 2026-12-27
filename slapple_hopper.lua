@@ -265,7 +265,7 @@ local function grabSlapples()
 					firetouchinterest(hrp, p, 1)
 				end)
 			end
-			task.wait(0.03)
+			task.wait(0.9)
 		end
 	end
 end
