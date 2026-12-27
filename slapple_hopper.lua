@@ -230,7 +230,7 @@ local function walkAndConfirmPortalTouch()
 				pressE()
 			end
 
-			task.wait(0.35)
+			task.wait(0.1)
 		end
 	end
 
