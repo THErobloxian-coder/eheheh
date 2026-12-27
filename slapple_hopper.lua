@@ -325,10 +325,18 @@ local function serverHop()
 
 	while true do
 		attempt += 1
+
+		if attempt > 1 then
+			warn(string.format("[SlappleHopper] Waiting 10s before retry #%d...", attempt))
+			task.wait(10)
+			if game.JobId ~= startJobId then
+				return
+			end
+		end
+
 		teleportFailedFlag = false
 		queueQueued = false
 		queueNextServerRun(true)
-		task.wait(0.15)
 
 		local targetJobId = findNewServerId()
 		local ok, err = pcall(function()
@@ -340,12 +348,12 @@ local function serverHop()
 		end)
 
 		if not ok then
-			warn(string.format("[SlappleHopper] Teleport attempt #%d threw: %s. Retrying in 10s...", attempt, tostring(err)))
+			warn(string.format("[SlappleHopper] Teleport attempt #%d threw: %s", attempt, tostring(err)))
 		end
 
-		-- Wait up to 10s to see if TeleportState.Failed fires or if the server changes
-		local waitDeadline = os.clock() + 10
-		while os.clock() < waitDeadline do
+		-- Short check window so a fast failure doesn't stall before the 10s retry interval
+		local checkDeadline = os.clock() + 4
+		while os.clock() < checkDeadline do
 			if game.JobId ~= startJobId then
 				return
 			end
@@ -358,14 +366,6 @@ local function serverHop()
 		if game.JobId ~= startJobId then
 			return
 		end
-
-		local remaining = waitDeadline - os.clock()
-		if remaining > 0 then
-			warn(string.format("[SlappleHopper] Teleport failed on attempt #%d. Retrying in %.1fs...", attempt, remaining))
-			task.wait(remaining)
-		else
-			warn(string.format("[SlappleHopper] Still in same server after attempt #%d. Retrying...", attempt))
-		end
 	end
 end
 
@@ -377,6 +377,5 @@ task.spawn(function()
 
 	task.wait(0.5)
 	tpThroughSlapples()
-	task.wait(0.5)
 	serverHop()
 end)
